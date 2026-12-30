@@ -1,6 +1,7 @@
 """Use actual GI bindings and fake selections so no desktop changes are needed."""
 from pathlib import Path
 import sys
+from unittest.mock import patch
 import gi
 
 namespace = sys.argv[1]
@@ -31,9 +32,26 @@ def menu(*files):
 
 
 provider = SecureZipMenu()
-assert not menu() and not menu(Selection("a.zip"), Selection("b.7z"))
-assert not menu(Selection("x.txt")) and not menu(Selection("x.7z.002"))
+pack = "안전하게 압축하기"
+extract = "안전하게 압축 풀기"
+
+
+def labels(*files):
+    return [item.props.label for item in menu(*files)]
+
+
+assert not menu()
+remote = Selection("remote")
+remote.get_uri_scheme = lambda: "sftp"
+assert not menu(Selection("a.txt"), remote)
+assert labels(Selection("a.zip"), Selection("b.7z")) == [pack]
+assert labels(Selection("x.txt")) == labels(Selection("x.7z.002")) == [pack]
 for name in ["a b.zip", "문서.7Z", "a.rar", "a.7z.001"]:
-    assert menu(Selection(name))[0].props.label == "안전하게 압축 풀기"
-assert menu(Selection("a.zip", True))[0].props.label == "안전하게 압축하기"
+    assert labels(Selection(name)) == [extract, pack]
+assert labels(Selection("a.zip", True)) == [pack]
+with patch.object(Gio.Subprocess, "new") as start:
+    menu(Selection("자료 1"), Selection("a & b.txt"), Selection("폴더", True))[0].activate()
+    start.assert_called_once_with(["/usr/bin/secure-zip", "--gui", "pack",
+                                   "/tmp/자료 1", "/tmp/a & b.txt", "/tmp/폴더"],
+                                  Gio.SubprocessFlags.NONE)
 print(namespace, "OK")

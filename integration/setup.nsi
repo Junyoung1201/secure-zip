@@ -4,6 +4,8 @@ Target amd64-unicode
 !include "x64.nsh"
 !define APPKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SecureZip"
 !define SHELL "Software\Classes"
+!define PACKCLASS "{571219D4-88BB-44B5-AB77-B343CCCB439E}"
+!define PACKVERB "${SHELL}\AllFilesystemObjects\shell\SecureZipPack"
 Name "Secure Zip"
 OutFile "..\dist\Secure-Zip-${VERSION}-Setup.exe"
 RequestExecutionLevel user
@@ -59,7 +61,12 @@ Section
   File /oname=THIRD-PARTY.txt "..\target\THIRD-PARTY.txt"
   File "..\README.md"
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  !insertmacro Verb "Directory" "pack" "안전하게 압축하기"
+  DeleteRegKey HKCU "${SHELL}\Directory\shell\SecureZip"
+  ClearErrors
+  WriteRegStr HKCU "${SHELL}\CLSID\${PACKCLASS}\LocalServer32" "" '"$INSTDIR\secure-zip.exe" --gui shell-pack'
+  WriteRegStr HKCU "${PACKVERB}" "" "안전하게 압축하기"
+  WriteRegStr HKCU "${PACKVERB}" "MultiSelectModel" "Player"
+  WriteRegStr HKCU "${PACKVERB}\DropTarget" "CLSID" "${PACKCLASS}"
   !insertmacro Verb "SystemFileAssociations\.zip" "extract" "안전하게 압축 풀기"
   !insertmacro Verb "SystemFileAssociations\.7z" "extract" "안전하게 압축 풀기"
   !insertmacro Verb "SystemFileAssociations\.rar" "extract" "안전하게 압축 풀기"
@@ -73,7 +80,7 @@ Section
   WriteRegDWORD HKCU "${APPKEY}" "NoRepair" 1
   IfErrors failed
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
-  MessageBox MB_OK|MB_ICONINFORMATION "Secure Zip 설치가 완료되었습니다.$\r$\n$\r$\n폴더나 압축 파일을 마우스 오른쪽 버튼으로 클릭하고 ‘추가 옵션 표시’를 선택하세요." /SD IDOK
+  MessageBox MB_OK|MB_ICONINFORMATION "Secure Zip 설치가 완료되었습니다.$\r$\n$\r$\n파일이나 폴더를 마우스 오른쪽 버튼으로 클릭하고 ‘추가 옵션 표시’를 선택하세요." /SD IDOK
   Goto done
 failed:
   Delete "$INSTDIR\secure-zip.new"
@@ -99,6 +106,8 @@ Section "Uninstall"
   Abort
 removed:
   DeleteRegKey HKCU "${SHELL}\Directory\shell\SecureZip"
+  DeleteRegKey HKCU "${PACKVERB}"
+  DeleteRegKey HKCU "${SHELL}\CLSID\${PACKCLASS}"
   DeleteRegKey HKCU "${SHELL}\SystemFileAssociations\.zip\shell\SecureZip"
   DeleteRegKey HKCU "${SHELL}\SystemFileAssociations\.7z\shell\SecureZip"
   DeleteRegKey HKCU "${SHELL}\SystemFileAssociations\.rar\shell\SecureZip"

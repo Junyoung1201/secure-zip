@@ -7,7 +7,13 @@ set "classes=HKCU\Software\Classes"
 if not exist "%folder%" mkdir "%folder%" || goto failed
 copy /Y "%~dp0secure-zip.exe" "%exe%" >nul || goto failed
 icacls "%exe%" /grant "*S-1-15-2-1:(RX)" >nul || goto failed
-call :verb "Directory" pack "안전하게 압축하기" || goto failed
+reg delete "%classes%\Directory\shell\SecureZip" /f >nul 2>nul
+set "clsid={571219D4-88BB-44B5-AB77-B343CCCB439E}"
+set "key=%classes%\AllFilesystemObjects\shell\SecureZipPack"
+reg add "%classes%\CLSID\%clsid%\LocalServer32" /ve /d "\"%exe%\" --gui shell-pack" /f >nul || goto failed
+reg add "%key%" /ve /d "안전하게 압축하기" /f >nul || goto failed
+reg add "%key%" /v MultiSelectModel /d Player /f >nul || goto failed
+reg add "%key%\DropTarget" /v CLSID /d "%clsid%" /f >nul || goto failed
 for %%e in (zip 7z rar 001) do (
     call :verb "SystemFileAssociations\.%%e" extract "안전하게 압축 풀기" || goto failed
 )

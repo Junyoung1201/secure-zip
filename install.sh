@@ -21,9 +21,9 @@ fail() { notify error "$1" >&2; exit 1; }
 case "${ID:-}" in
     ubuntu) platform=ubuntu ;;
     linuxmint) platform=mint ;;
-    *) fail "Ubuntu 24.04·26.04 또는 Linux Mint 22.3 Cinnamon에서 실행해 주세요." ;;
+    *) fail "Ubuntu 24.04, Ubuntu 26.04 또는 Linux Mint 22.3 Cinnamon에서 실행해 주세요." ;;
 esac
-[[ $(dpkg --print-architecture) == amd64 ]] || fail "이 설치 파일은 64비트 인텔·AMD 컴퓨터용입니다."
+[[ $(dpkg --print-architecture) == amd64 ]] || fail "이 설치 파일은 64비트 인텔 또는 AMD 컴퓨터용입니다."
 
 dir="$root/dist"
 manifest="$dir/SHA256SUMS"

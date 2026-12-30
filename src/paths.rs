@@ -120,8 +120,15 @@ pub fn staging(parent: &Path) -> Result<tempfile::TempDir> {
         .tempdir_in(parent)?)
 }
 
-pub fn publish(src: &Path, parent: &Path, base: &str, suffix: &str) -> Result<PathBuf> {
+pub fn publish(
+    src: &Path,
+    parent: &Path,
+    base: &str,
+    suffix: &str,
+    progress: &crate::Progress,
+) -> Result<PathBuf> {
     for i in 1..=9999 {
+        progress.check()?;
         let path = candidate(parent, base, suffix, i);
         match crate::platform::move_new(src, &path) {
             Ok(()) => return Ok(path),

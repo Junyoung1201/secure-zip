@@ -2,6 +2,8 @@
 import os
 from pathlib import Path
 import subprocess
+import signal
+import time
 import tempfile
 import unittest
 import zipfile
@@ -54,6 +56,64 @@ class ArchiveTests(unittest.TestCase):
                     self.assertNotEqual(dest, self.src)
                     self.compare(dest)
 
+    def test_single_file_and_multi_selection(self):
+        first = self.root / "보고서.v1 (최종).txt"
+        other = self.root / "두 번째 & 100%.csv"
+        first.write_bytes(b"first")
+        other.write_bytes(b"second")
+        (self.root / "skip.txt").write_bytes(b"not selected")
+        for ext in ("zip", "7z", "rar"):
+            with self.subTest(ext=ext):
+                single = self.invoke("pack", first, ext)
+                self.assertEqual(single.name, first.stem + "." + ext)
+                result = self.invoke("extract", single)
+                self.assertEqual(list(result.iterdir()), [result / first.name])
+                self.assertEqual((result / first.name).read_bytes(), first.read_bytes())
+
+                secret = "선택 시험"
+                group = self.invoke("pack", first, other, ext, password=secret)
+                self.assertEqual(group.name, "압축 파일." + ext)
+                self.invoke("extract", group, success=False)
+                result = self.invoke("extract", group, password=secret)
+                self.assertEqual({p.name: p.read_bytes() for p in result.iterdir()},
+                                 {first.name: first.read_bytes(), other.name: other.read_bytes()})
+
+                mixed = self.invoke("pack", self.src, first, ext)
+                self.assertEqual(mixed.name, "압축 파일 (2)." + ext)
+                result = self.invoke("extract", mixed)
+                self.assertEqual({p.name for p in result.iterdir()}, {first.name, self.src.name})
+                self.compare(result / self.src.name)
+                self.assertEqual((result / first.name).read_bytes(), b"first")
+
+    def test_selection_errors_and_name_collisions(self):
+        one = self.root / "file.txt"
+        one.write_bytes(b"only")
+        same = self.src / one.name
+        same.write_bytes(b"different")
+        existing = self.root / "file.zip"
+        existing.write_bytes(b"preserve")
+        self.assertEqual(self.invoke("pack", one, "zip").name, "file (2).zip")
+        self.assertEqual(existing.read_bytes(), b"preserve")
+        before = set(self.root.iterdir())
+        for bad in (one, same, self.root / "missing"):
+            self.invoke("pack", one, bad, "zip", success=False)
+            self.assertEqual(set(self.root.iterdir()), before)
+        self.invoke("pack", self.src, same, "zip", success=False)
+        self.assertEqual(set(self.root.iterdir()), before)
+        self.invoke("extract", existing, one, success=False)
+
+    def test_split_selection(self):
+        one = self.root / "one.dat"
+        two = self.root / "empty.txt"
+        one.write_bytes(os.urandom(1200000))
+        two.touch()
+        part = self.invoke("pack", one, two, "7z", "--split-mib", "1", password="선택")
+        self.assertEqual(part.name, "압축 파일.7z.001")
+        self.assertTrue(part.with_suffix(".002").exists())
+        output = self.invoke("extract", part, password="선택")
+        self.assertEqual((output / one.name).read_bytes(), one.read_bytes())
+        self.assertEqual((output / two.name).read_bytes(), b"")
+
     def test_encrypted_volumes(self):
         (self.src / "noise.bin").write_bytes(os.urandom(2200000))
         secret = "간단한 시험"
@@ -93,8 +153,12 @@ class ArchiveTests(unittest.TestCase):
         link = zipfile.ZipInfo("link")
         link.create_system = 3
         link.external_attr = 0o120777 << 16
+        # ZipInfo's constructor rewrites backslashes to slashes on Windows.
+        # Set the stored name afterwards so both hosts test the same bytes.
+        backslash = zipfile.ZipInfo()
+        backslash.filename = "bad\\file"
         for name in ("../outside", "/absolute.txt", "C:/drive", "data:extra",
-                     "folder/../bad", "bad\\file", "name.", "con.txt", "TEST", link):
+                     "folder/../bad", backslash, "name.", "con.txt", "TEST", link):
             with self.subTest(name=str(name)):
                 with zipfile.ZipFile(self.root/"bad.zip","w") as z:
                     z.writestr("test",b"ok")
@@ -108,6 +172,51 @@ class ArchiveTests(unittest.TestCase):
         (self.src/"link").symlink_to(self.src/"zero")
         for ext in ("zip","7z","rar"):
             self.invoke("pack",self.src,ext,success=False)
+
+    @unittest.skipUnless(os.name == "posix", "Linux SIGINT")
+    def test_cancel_preserves_sources_and_old_results(self):
+        def interrupt(pattern, *args):
+            before = set(self.root.iterdir())
+            with subprocess.Popen([BINARY, *args], cwd=self.root,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                try:
+                    deadline = time.monotonic() + 10
+                    while not any(self.root.glob(".secure-zip-*/" + pattern)):
+                        self.assertIsNone(proc.poll(), "job ended before cancellation")
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(.002)
+                    proc.send_signal(signal.SIGINT)
+                    out, err = proc.communicate(timeout=10)
+                    self.assertEqual(proc.returncode, 130, err)
+                    self.assertEqual(out, b"")
+                    self.assertIn("취소", err.decode())
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+            self.assertEqual(set(self.root.iterdir()), before)
+
+        original = self.src / "large"
+        with original.open("wb") as file:
+            file.truncate(1 << 30)
+        for ext in ("zip", "7z", "rar"):
+            existing = self.src.with_suffix("." + ext)
+            existing.write_bytes(b"keep")
+            interrupt("*", "pack", self.src, ext)
+            self.assertEqual(existing.read_bytes(), b"keep")
+            self.assertEqual(original.stat().st_size, 1 << 30)
+
+        archive = self.root / "test.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+            with z.open("large", "w") as file:
+                block = bytes(1 << 20)
+                for _ in range(128):
+                    file.write(block)
+        old = self.root / "test"
+        old.mkdir()
+        expected = archive.read_bytes()
+        interrupt("output/large", "extract", archive)
+        self.assertEqual(archive.read_bytes(), expected)
+        self.assertEqual(list(old.iterdir()), [])
 
     def test_corruption_and_truncation(self):
         with zipfile.ZipFile(self.root/"broken.zip","w") as z:

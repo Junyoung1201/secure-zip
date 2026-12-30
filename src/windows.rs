@@ -236,7 +236,7 @@ pub fn spawn(input: PipeReader, output: PipeWriter) -> Result<Child> {
     }
 }
 
-pub fn watch(child: Child, cancel: Receiver<()>, progress: crate::broker::Progress) -> Result<i32> {
+pub fn watch(child: Child, cancel: Receiver<()>, progress: crate::Progress) -> Result<i32> {
     let mut expired = progress.watchdog();
     loop {
         unsafe {

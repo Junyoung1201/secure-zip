@@ -1,42 +1,15 @@
 use crate::{
-    BUFFER, Format, ISOLATION_FAILED, MAX_NAME, PASSWORD_REQUIRED, SIZE_OVERFLOW, paths, platform,
-    space,
+    BUFFER, Format, ISOLATION_FAILED, MAX_NAME, PASSWORD_REQUIRED, Progress, SIZE_OVERFLOW, paths,
+    platform, space,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
+    sync::mpsc,
     thread,
-    time::{Duration, Instant},
 };
-
-// Refresh the 15-minute watchdog only after material output, never on
-// read requests. An endless stream of reads cannot keep a stalled codec alive.
-#[derive(Clone, Default)]
-pub struct Progress(Arc<AtomicU64>);
-impl Progress {
-    fn record(&self, bytes: u64) {
-        self.0.store(bytes >> 20, Ordering::Relaxed);
-    }
-    pub fn watchdog(self) -> impl FnMut() -> bool {
-        let mut last = 0;
-        let mut changed = Instant::now();
-        move || {
-            let now = self.0.load(Ordering::Relaxed);
-            if now > last {
-                last = now;
-                changed = Instant::now();
-            }
-            changed.elapsed() >= Duration::from_secs(900)
-        }
-    }
-}
 
 struct Volumes {
     #[cfg(windows)]
@@ -45,10 +18,11 @@ struct Volumes {
     len: u64,
 }
 impl Volumes {
-    fn open(path: &Path, split: bool) -> Result<Self> {
+    fn open(path: &Path, split: bool, progress: &Progress) -> Result<Self> {
         let mut files = Vec::new();
         let mut len = 0u64;
         for index in 1..=999 {
+            progress.check()?;
             let part = if split {
                 path.with_extension(format!("{index:03}"))
             } else {
@@ -89,7 +63,8 @@ impl Volumes {
     }
 }
 
-pub fn extract(source: &Path, pass: &str) -> Result<Option<PathBuf>> {
+pub fn extract(source: &Path, pass: &str, progress: &Progress) -> Result<Option<PathBuf>> {
+    progress.begin("압축 파일 확인 중", 0);
     let parent = source.parent().context("잘못된 경로입니다.")?;
     let split = source.extension().is_some_and(|ext| ext == "001");
     let path = if split {
@@ -107,7 +82,7 @@ pub fn extract(source: &Path, pass: &str) -> Result<Option<PathBuf>> {
         .and_then(|s| s.to_str())
         .context("파일 이름을 확인하세요.")?;
     paths::validate(base)?;
-    let mut volumes = Volumes::open(source, split)?;
+    let mut volumes = Volumes::open(source, split, progress)?;
     let tmp = paths::staging(parent)?;
     let stage = tmp.path().join("output");
     fs::create_dir(&stage)?;
@@ -115,7 +90,6 @@ pub fn extract(source: &Path, pass: &str) -> Result<Option<PathBuf>> {
     let (rx, output) = io::pipe()?;
     let child = platform::spawn(input, output).context("격리 프로세스를 시작할 수 없습니다.")?;
     let (cancel, stop) = mpsc::channel();
-    let progress = Progress::default();
     let monitor = progress.clone();
     let watcher = thread::spawn(move || platform::watch(child, stop, monitor));
     let result = (|| -> Result<bool> {
@@ -128,7 +102,7 @@ pub fn extract(source: &Path, pass: &str) -> Result<Option<PathBuf>> {
             &stage,
             BufReader::with_capacity(BUFFER, rx),
             &mut tx,
-            &progress,
+            progress,
         )
     })();
     if result.is_err() {
@@ -138,6 +112,7 @@ pub fn extract(source: &Path, pass: &str) -> Result<Option<PathBuf>> {
     let status = watcher
         .join()
         .map_err(|_| anyhow::anyhow!("격리 프로세스 오류입니다."))??;
+    progress.check()?;
     if status == ISOLATION_FAILED {
         bail!("격리를 설정할 수 없어 압축 해제를 중단했습니다.");
     }
@@ -152,7 +127,7 @@ pub fn extract(source: &Path, pass: &str) -> Result<Option<PathBuf>> {
         status == 0 && success,
         "압축 해제에 실패했습니다. 암호, 파일 손상, 지원 형식과 보안 제한을 확인하세요."
     );
-    Ok(Some(paths::publish(&stage, parent, base, "")?))
+    Ok(Some(paths::publish(&stage, parent, base, "", progress)?))
 }
 
 fn u32_from(input: &mut impl Read) -> io::Result<usize> {
@@ -182,6 +157,7 @@ fn serve(
     let mut done = false;
     let mut tag = [0];
     while rx.read(&mut tag)? != 0 {
+        progress.check()?;
         ensure!(!done, "격리 프로세스 응답 오류입니다.");
         match tag[0] {
             b'R' => {
@@ -197,6 +173,7 @@ fn serve(
                 rx.read_exact(&mut bytes)?;
                 let required = u64::from_le_bytes(bytes);
                 space::require(stage, required)?;
+                progress.begin("압축 푸는 중", required);
                 expected = Some(required);
             }
             b'F' | b'D' if expected.is_some() => {

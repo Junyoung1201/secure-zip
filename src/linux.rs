@@ -38,11 +38,7 @@ pub fn spawn(input: PipeReader, output: PipeWriter) -> Result<Child> {
         .spawn()?)
 }
 
-pub fn watch(
-    mut child: Child,
-    cancel: Receiver<()>,
-    progress: crate::broker::Progress,
-) -> Result<i32> {
+pub fn watch(mut child: Child, cancel: Receiver<()>, progress: crate::Progress) -> Result<i32> {
     let mut expired = progress.watchdog();
     loop {
         if let Some(status) = child.try_wait()? {
